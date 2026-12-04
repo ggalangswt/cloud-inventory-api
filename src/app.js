@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import express from 'express';
 import swaggerUi from 'swagger-ui-express';
 import { parse } from 'yaml';
@@ -6,8 +8,9 @@ import { createHealthRouter } from './routes/health.routes.js';
 import { createItemRouter } from './routes/item.routes.js';
 
 const openapi = parse(readFileSync(new URL('../docs/openapi.yaml', import.meta.url), 'utf8'));
+const defaultClientDist = fileURLToPath(new URL('../client/dist/', import.meta.url));
 
-export function createApp(pool) {
+export function createApp(pool, { clientDist = defaultClientDist } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -15,6 +18,15 @@ export function createApp(pool) {
   app.use('/health', createHealthRouter(pool));
   app.use('/items', createItemRouter(pool));
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapi));
+
+  // Only this single-page root and its build assets serve HTML/static files.
+  // Missing builds retain API-only startup; unknown API paths stay JSON 404.
+  app.use('/assets', express.static(path.join(clientDist, 'assets'), { index: false, immutable: true, maxAge: '1y' }));
+  app.get('/', (req, res, next) => {
+    const index = path.join(clientDist, 'index.html');
+    if (!existsSync(index)) return next();
+    res.set('Cache-Control', 'no-cache').sendFile(index);
+  });
 
   app.use((req, res) => {
     res.status(404).json({ error: 'Route not found' });
