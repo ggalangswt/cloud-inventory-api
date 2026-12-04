@@ -1,5 +1,10 @@
 # AWS Learner Lab deployment guide
 
+> Historical reference only. This guide and its architecture assets have not
+> been updated to the final-project deployment. Do not use these configurations
+> or results as final-project evidence. The enhanced backend requires the fresh
+> schema or the separately reviewed procedure in `database-migration.md`.
+
 The Cloud Inventory API was deployed and tested on 26 November 2026 in the AWS Academy Cloud Foundations Sandbox. The deployment followed Track A and used an Express API on EC2 with a private, Single-AZ RDS for MySQL instance. The lab session has ended.
 
 [Final architecture diagram](architecture.png) · [Editable Draw.io source](architecture.drawio)
