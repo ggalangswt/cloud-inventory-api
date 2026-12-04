@@ -1,14 +1,48 @@
 openapi: 3.0.3
 info:
   title: Cloud Inventory API
-  version: 1.0.0
+  version: 1.1.0
   description: Inventory management for a student organization.
 servers:
   - url: /
 paths:
   /items:
     get:
-      summary: List inventory items in ID order
+      summary: Search, filter and sort inventory items
+      description: >-
+        Returns an array, with ID order unless sort is supplied. Name search and
+        category equality are case-insensitive and accent-sensitive. Text is trimmed
+        and whitespace collapsed. Search treats %, _ and ! literally. Unknown,
+        repeated or invalid parameters return 400. Explicit sorts use ID ascending
+        as a tie-breaker. Order without sort is invalid.
+      parameters:
+        - name: search
+          in: query
+          description: Name substring, at most 100 normalized characters. Empty means no search.
+          schema:
+            type: string
+        - name: category
+          in: query
+          description: Exact category, 1 to 50 normalized characters.
+          schema:
+            type: string
+        - name: condition
+          in: query
+          schema:
+            type: string
+            enum: [good, damaged, maintenance]
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [name, quantity, updated_at]
+        - name: order
+          in: query
+          description: Requires sort.
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
       responses:
         '200':
           description: Inventory list, which may be empty.
@@ -18,10 +52,13 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Item'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
       summary: Create an inventory item
+      description: Duplicate normalized name/category/condition returns 409. Edit the existing quantity instead.
       requestBody:
         $ref: '#/components/requestBodies/ItemInput'
       responses:
@@ -35,6 +72,8 @@ paths:
           $ref: '#/components/responses/InvalidInput'
         '413':
           $ref: '#/components/responses/BodyTooLarge'
+        '409':
+          $ref: '#/components/responses/IdentityConflict'
         '415':
           $ref: '#/components/responses/UnsupportedEncoding'
         '500':
@@ -50,6 +89,7 @@ paths:
           maximum: 2147483647
     put:
       summary: Replace the editable fields on an existing item
+      description: Unchanged self-updates succeed. Conflict with another identity returns 409.
       requestBody:
         $ref: '#/components/requestBodies/ItemInput'
       responses:
@@ -65,6 +105,8 @@ paths:
           $ref: '#/components/responses/ItemNotFound'
         '413':
           $ref: '#/components/responses/BodyTooLarge'
+        '409':
+          $ref: '#/components/responses/IdentityConflict'
         '415':
           $ref: '#/components/responses/UnsupportedEncoding'
         '500':
@@ -112,6 +154,12 @@ components:
             quantity: 3
             item_condition: good
   responses:
+    IdentityConflict:
+      description: A record with this normalized name, category and condition already exists. Edit its quantity instead.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Healthy:
       description: Check passed.
       content:
@@ -124,7 +172,7 @@ components:
                 type: string
                 enum: [ok]
     InvalidInput:
-      description: Invalid item fields, item ID, or JSON.
+      description: Invalid item fields, item ID, JSON, or query parameters.
       content:
         application/json:
           schema:
@@ -160,12 +208,12 @@ components:
       properties:
         name:
           type: string
-          description: The API trims surrounding whitespace and requires a nonblank value.
+          description: Trimmed and whitespace collapsed, preserving display case. Nonblank, at most 100 Unicode code points after normalization. Case-insensitive, accent-sensitive identity.
           minLength: 1
           maxLength: 100
         category:
           type: string
-          description: The API trims surrounding whitespace and requires a nonblank value.
+          description: Trimmed and whitespace collapsed, preserving display case. Nonblank, at most 50 Unicode code points after normalization. Case-insensitive, accent-sensitive identity.
           minLength: 1
           maxLength: 50
         quantity:

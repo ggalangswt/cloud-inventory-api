@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createItemController, validateItem, validateItemId } from '../controllers/item.controller.js';
+import { createItemController, validateItem, validateItemId, validateItemQuery } from '../controllers/item.controller.js';
 
 export function createItemRouter(pool) {
   const router = Router();
@@ -7,7 +7,7 @@ export function createItemRouter(pool) {
 
   router.param('id', validateItemId);
   router.post('/', validateItem, controller.create);
-  router.get('/', controller.list);
+  router.get('/', validateItemQuery, controller.list);
   router.put('/:id', validateItem, controller.update);
   router.delete('/:id', controller.remove);
 
