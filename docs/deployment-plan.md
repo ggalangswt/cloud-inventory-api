@@ -1,142 +1,308 @@
-# AWS Learner Lab deployment guide
+# AWS deployment and cleanup guide
 
-> Historical reference only. This guide and its architecture assets have not
-> been updated to the final-project deployment. Do not use these configurations
-> or results as final-project evidence. The enhanced backend requires the fresh
-> schema or the separately reviewed procedure in `database-migration.md`.
+This records **Plan B, verified on 5 December 2026** in the persistent Building
+Microservices and a CI/CD Pipeline with AWS lab, us-east-1. Tested application:
+[`e56a81640be2f23f5c7b9558a86d4be263d72dc2`](https://github.com/ggalangswt/cloud-inventory-api/tree/e56a81640be2f23f5c7b9558a86d4be263d72dc2).
+Later documentation revisions do not imply redeployment or new live tests.
 
-The Cloud Inventory API was deployed and tested on 26 November 2026 in the AWS Academy Cloud Foundations Sandbox. The deployment followed Track A and used an Express API on EC2 with a private, Single-AZ RDS for MySQL instance. The lab session has ended.
+![As-built architecture](architecture.png)
 
-[Final architecture diagram](architecture.png) · [Editable Draw.io source](architecture.drawio)
+[Editable diagram](architecture.drawio) · [Project README](../README.md) ·
+[API definition](openapi.yaml)
 
-## Week 12 deployment configuration
+## Actual topology and decision
 
-The deployment used `us-east-1` (N. Virginia). The Lab VPC used `10.0.0.0/16` with DNS resolution and DNS hostnames enabled.
+IAM denied creation of new private subnets, a DB subnet group and a project EC2
+instance. The approved fallback reused lab compute/network and created dedicated
+inventory RDS and project security groups. It did not bypass IAM or use the cafe DB.
 
-| Subnet | CIDR | Availability Zone | Workload and routing |
-| --- | --- | --- | --- |
-| Public | `10.0.1.0/24` | `us-east-1a` | EC2 with a public IPv4 address. The public route table sent `0.0.0.0/0` to the lab internet gateway. |
-| Private DB A | `10.0.2.0/24` | `us-east-1a` | Active Single-AZ RDS instance. The main route table provided local VPC routing only. |
-| Private DB B | `10.0.3.0/24` | `us-east-1b` | Second member of the DB subnet group. Local VPC routing only. |
+| Component | Actual configuration |
+|---|---|
+| LabVPC | Existing 10.16.0.0/16, LabIGW and public default route unchanged |
+| Public Subnet1 | Existing 10.16.10.0/24, us-east-1a, reused EC2 |
+| Private Subnet1 | Existing 10.16.30.0/24, us-east-1a, active inventory RDS |
+| Private Subnet2 | Existing 10.16.40.0/24, us-east-1b, DB subnet group member only |
+| DB subnet group | Existing lab group spanning both private subnets; no standby |
+| EC2 | MonolithicAppServer, t2.micro, Ubuntu 20.04 x86_64; public address may change |
+| EC2 SG | Existing TCP 22/80 from 0.0.0.0/0, no TCP 3000; unchanged |
+| Inventory process | Separate project directory/runtime, 127.0.0.1:3000, foreground |
+| RDS | Own inventory-mysql, MySQL 8.4.11, db.t3.micro, Single-AZ us-east-1a |
+| Storage | 20 GiB gp3, 3000 IOPS, 125 MiB/s, autoscaling disabled, encrypted at rest |
+| RDS network | Public access No; inventory-rds-sg allows 3306 from EC2 private IPv4 /32 |
+| CA | rds-ca-rsa2048-g1; clients verify certificate and hostname |
+| DB account | inventory_app restricted to EC2 private host, REQUIRE SSL, table CRUD only |
+| Other controls | No IAM DB authentication; Enhanced Monitoring and deletion protection disabled |
 
-Both private subnets belonged to `inventory-db-subnet-group`. The RDS instance ran in `us-east-1a`. The deployment used no NAT gateway. The lab VPC's existing S3 gateway endpoint was unused by the application.
+Public Subnet2 is baseline infrastructure, not used by inventory. No new EC2,
+subnet, route table, IGW, NAT or DB subnet group was created. The project-owned
+inventory-ec2-sg is unused, not an active traffic control. Baseline supplierdb was
+not used. The cafe port-80 listener was retained, without a full cafe regression test.
 
-| Component | Configuration used in the lab |
-| --- | --- |
-| EC2 | `inventory-api-server`, `t3.micro`, Amazon Linux 2023 x86_64, 8 GiB gp2, IMDSv2 required |
-| EC2 security group | `inventory-ec2-sg`, inbound TCP 3000 from the student's public IPv4 `/32` only, default outbound, no inbound SSH |
-| EC2 management | Browser-based Systems Manager Session Manager as `ssm-user`, using the existing `LabRole` through `LabInstanceProfile` and temporary Learner Lab permissions |
-| RDS | `inventory-mysql`, MySQL Community 8.4.11, `db.t3.micro`, Single-AZ, public access disabled |
-| RDS storage | 20 GiB gp2, as reported by the student |
-| RDS security group | `inventory-rds-sg`, inbound TCP 3306 from `inventory-ec2-sg` only |
-| Runtime on EC2 | Node.js 22.23.5, npm 10.9.9, Git 2.50.1, MariaDB client 10.5.29 |
+## Reproduction boundaries
 
-The API accepted HTTP on port 3000 from the student's authorized address for the lab demo. EC2 connected to the RDS DNS endpoint on port 3306 over TLS. The instance profile supported Systems Manager access. MySQL authentication used a dedicated database user.
+The following is a sanitized reference for an authorized deployment, not approval
+to rerun commands on existing resources. Recheck permissions, current addresses,
+routes and budget. Preserve baseline services and system runtime. Replace
+placeholders privately; do not publish live endpoints, account/resource IDs,
+key paths, host fingerprints or credentials. No always-online URL is promised.
 
-## Reproduce the deployment in an authorized lab
+### 1. Verify SSH access and host identity
 
-Confirm the lab's allowed region, instance types, IAM profile, spending limits, and cleanup rules before creating resources. Use one VPC with the public and private routing shown above. Configure the EC2 and RDS security groups before testing. Keep the RDS subnet group across two Availability Zones and the database instance Single-AZ with public access disabled.
+EC2 Instance Connect provided initial console access. SSM was unavailable;
+subsequent SSH used the authorized lab key as ubuntu. Verify the ED25519 host
+fingerprint through a trusted console session and compare with the SSH prompt.
+Never disable host-key checking. If Windows OpenSSH reports an unprotected key,
+restrict its ACL to the authorized user; do not share the key or its contents.
 
-### 1. Install the runtime on EC2
+Example PowerShell login after replacing placeholders:
 
-Open a browser-based Session Manager terminal. The following commands were used on Amazon Linux 2023.
+```powershell
+ssh -o IdentitiesOnly=yes -i "<PATH_TO_LAB_PEM>" ubuntu@REPLACE_WITH_CURRENT_EC2_PUBLIC_DNS
+```
+
+Confirm user, Ubuntu/x86_64 platform, disk/RAM, system Node and listeners first.
+Do not replace /usr/bin/node, upgrade/reboot the host or alter shared services.
+
+### 2. Use an isolated Node runtime
+
+Node 22.15.0/npm 10.9.2 was installed under $HOME/inventory-runtime. System
+/usr/bin/node remained 10.19.0. No sudo package upgrade, swap setup or global shell
+configuration was used. This version pins reproduction, not the latest security patch.
+
+For a new approved reproduction, download the official matching archive and
+published checksums into the project-owned runtime directory:
 
 ```bash
-sudo dnf install -y nodejs22 nodejs22-npm git mariadb105
+mkdir -p "$HOME/inventory-runtime"
+cd "$HOME/inventory-runtime"
+NODE_VERSION=v22.15.0
+NODE_ARCHIVE="node-${NODE_VERSION}-linux-x64.tar.xz"
+curl -fLO "https://nodejs.org/dist/${NODE_VERSION}/${NODE_ARCHIVE}"
+curl -fLO "https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt"
+sha256sum --check --ignore-missing SHASUMS256.txt && tar -xJf "$NODE_ARCHIVE"
+```
+
+Continue only after the checksum check succeeds. The deployment setup included
+verification, but separate checksum-output evidence was not retained and is not
+claimed as a recorded test result. Do not overwrite an existing runtime without review.
+
+```bash
+export PATH="$HOME/inventory-runtime/node-v22.15.0-linux-x64/bin:$PATH"
+node -v
+npm -v
+/usr/bin/node -v
+```
+
+Repeat PATH export in each new session used to build/start inventory. Check the
+active binary instead of assuming the system runtime changed.
+
+### 3. Retrieve the approved revision and build
+
+Clone only into an absent directory. If a checkout exists, inspect its status and
+revision, preserving local changes instead of cloning over or resetting it.
+
+```bash
 cd "$HOME"
 git clone https://github.com/ggalangswt/cloud-inventory-api.git
 cd cloud-inventory-api
+git checkout --detach e56a81640be2f23f5c7b9558a86d4be263d72dc2
+git rev-parse HEAD
+git status --short
 npm ci
+npm ci --prefix client --ignore-scripts
+npm run build
 npm test
 ```
 
-### 2. Verify TLS and initialize MySQL
+On EC2, root installation added 100 packages and client installation added 21;
+zero vulnerabilities were reported then. Counts can differ by platform. The actual
+Vite 8.4.1 build processed 30 modules in 174ms. All 36 automated tests passed,
+with zero failures/skips/cancellations, using an injected/mock DB pool. Build
+output was ignored and Git stayed clean. This is not real MySQL integration
+evidence. Build before testing so static-serving checks run. Never run dev:mock
+or a Vite server as the production application.
 
-Download the RDS CA bundle for the deployment region. From the repository root, open the MariaDB client with the RDS DNS endpoint substituted for `RDS_ENDPOINT`. The client prompts for the admin password.
+### 4. Verify database TLS and initialize only the fresh project schema
+
+Download the AWS regional CA outside the repository:
 
 ```bash
-mkdir -p "$HOME/certs"
+mkdir -p "$HOME/inventory-runtime/certs"
 curl -fL https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem \
-  -o "$HOME/certs/rds-ca-bundle.pem"
-
-MYSQL_HISTFILE=/dev/null mysql -h RDS_ENDPOINT -P 3306 -u admin -p \
-  --ssl-ca="$HOME/certs/rds-ca-bundle.pem" --ssl-verify-server-cert --connect-timeout=10
+  -o "$HOME/inventory-runtime/certs/us-east-1-bundle.pem"
 ```
 
-In the SQL client, check the connection and initialize the schema.
+Use the copied RDS DNS endpoint and actual administrator username privately.
+The deployed MySQL client was 8.0.42. Passwords are prompted, never arguments.
+Do not disable CA/hostname verification to resolve a connection failure.
+
+```bash
+RDS_ENDPOINT='REPLACE_WITH_RDS_ENDPOINT'
+DB_ADMIN='REPLACE_WITH_ADMIN_USERNAME'
+MYSQL_HISTFILE=/dev/null mysql --host="$RDS_ENDPOINT" --port=3306 \
+  --user="$DB_ADMIN" --password --ssl-mode=VERIFY_IDENTITY \
+  --ssl-ca="$HOME/inventory-runtime/certs/us-east-1-bundle.pem" --connect-timeout=10
+```
+
+After confirming this is the project's new empty target, use the MySQL client
+from the repository working directory:
 
 ```sql
 SELECT VERSION();
-SELECT 1 AS connection_test;
 SHOW SESSION STATUS LIKE 'Ssl_version';
 SHOW SESSION STATUS LIKE 'Ssl_cipher';
 SOURCE db/schema.sql
 SHOW TABLES;
 DESCRIBE items;
-SELECT * FROM items;
+SHOW INDEX FROM items;
+SELECT COUNT(*) FROM items;
 ```
 
-Create the dedicated application user once. Save the generated password privately and grant the user access to the inventory table.
+The fresh import exited successfully: one seven-column items table, PRIMARY(id),
+uq_items_identity(name,category,item_condition) and zero initial records. Server
+version was 8.4.11. No existing-data migration was applied. The
+[migration procedure](database-migration.md) needs separate approval, backup,
+preflight and conflict review; CREATE TABLE IF NOT EXISTS does not upgrade tables.
+Never silently delete or merge conflicting records.
+
+For a new approved account, substitute the current private host:
 
 ```sql
-CREATE USER 'inventory_app'@'%' IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL;
-GRANT SELECT, INSERT, UPDATE, DELETE ON inventory_db.items TO 'inventory_app'@'%';
+CREATE USER 'inventory_app'@'<EC2_PRIVATE_IP>' IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE, DELETE ON inventory_db.items TO 'inventory_app'@'<EC2_PRIVATE_IP>';
+SHOW GRANTS FOR 'inventory_app'@'<EC2_PRIVATE_IP>';
 ```
 
-Reconnect over TLS as `inventory_app` using the same connection flags. Use `SELECT CURRENT_USER()`, `SHOW GRANTS`, and a `SELECT` on `inventory_db.items` to verify the account and access.
+Generated passwords appear in the terminal. Save them privately and clear output
+before screenshots; never paste them into chat or repository files. For an
+existing account, inspect it and obtain approval before changing credentials or
+grants. Avoid broad host wildcards; do not run the app as administrator. Reconnect
+as inventory_app with the same VERIFY_IDENTITY/CA flags and prompted password.
 
-### 3. Configure and start the API
+### 5. Configure the foreground application privately
 
-In a fresh checkout, create `.env` from `.env.example` and set its permissions to `600`. Fill in the values privately using the deployed RDS DNS endpoint, the generated application password, and the local CA path.
+Preserve an existing .env. Create it only if absent in the project directory:
+
+```bash
+umask 077
+if [ ! -e .env ]; then cp .env.example .env; fi
+chmod 600 .env
+```
+
+Populate it using a private editor or hidden prompt, without exposing values in
+history, command arguments, logs or screenshots. This template is placeholders:
 
 ```dotenv
-HOST=0.0.0.0
+HOST=127.0.0.1
 PORT=3000
-DB_HOST=RDS_ENDPOINT
+DB_HOST=REPLACE_WITH_RDS_ENDPOINT
 DB_PORT=3306
 DB_NAME=inventory_db
 DB_USER=inventory_app
-DB_PASSWORD=YOUR_APPLICATION_PASSWORD
-DB_SSL_CA=/home/ssm-user/certs/rds-ca-bundle.pem
+DB_PASSWORD=SET_PRIVATELY
+DB_SSL_CA=/home/ubuntu/inventory-runtime/certs/us-east-1-bundle.pem
 ```
 
-Run `npm start` in the foreground in Session Manager. Open a second session for the checks below.
-
-### 4. Verify the API and collect evidence
+Use the actual absolute CA path if the user differs. Represent special characters
+correctly for dotenv, including quotes/backslashes and #. Do not cat .env to
+shared output. Permissions were verified as 600 and git check-ignore .env
+confirmed exclusion. The pool uses rejectUnauthorized and verifyIdentity when
+CA is provided; never omit the CA for this deployment.
 
 ```bash
-curl -i http://127.0.0.1:3000/health
-curl -i http://127.0.0.1:3000/health/db
-bash scripts/smoke-test.sh http://127.0.0.1:3000
+npm start
 ```
 
-Check Swagger UI at `http://EC2_PUBLIC_IPV4:3000/docs` from the address allowed by the EC2 security group. If database health returns `503`, check the RDS DNS endpoint, application login, TLS settings, and the security group source. Capture networking, access, schema, and test evidence privately.
+Observed startup: `Inventory API listening on 127.0.0.1:3000`. Keep this foreground
+process running. No systemd, PM2, nohup or other supervisor was installed.
 
-## Week 12 verification results
+### 6. Access through an SSH tunnel
 
-These results were recorded during the original lab session.
+In a separate laptop PowerShell terminal, replace the key path/current DNS and
+confirm local port 3000 is free:
 
-- On EC2, `npm ci` installed 100 packages and reported 0 vulnerabilities at the time. All 18 automated tests passed with a database mock.
-- The MySQL client returned version `8.4.11` and `1` for `SELECT 1 AS connection_test`. Certificate verification succeeded and the session negotiated TLS 1.3 with `TLS_AES_256_GCM_SHA384`.
-- The schema created the seven-column `items` table in the existing database. The table was initially empty. The client emitted one warning whose text was not captured. The application user's login, grants, and read access were verified.
-- After the RDS hostname and application password in `.env` were corrected, both browser health endpoints returned `{"status":"ok"}`. Swagger displayed all six endpoints. The API ran as a foreground Session Manager process.
-- The smoke test ran from EC2 against the API connected to RDS and returned the following output.
-
-```text
-$ bash scripts/smoke-test.sh http://127.0.0.1:3000
-GET /health -> 200
-GET /health/db -> 200
-POST /items -> 201
-GET /items -> 200
-PUT /items/1 -> 200
-DELETE /items/1 -> 204
-Smoke test passed.
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes -i "<PATH_TO_LAB_PEM>" -L 127.0.0.1:3000:127.0.0.1:3000 ubuntu@REPLACE_WITH_CURRENT_EC2_PUBLIC_DNS
 ```
 
-## Lab shutdown
+Keep app and tunnel open. Browse http://localhost:3000, /items, /health,
+/health/db and /docs. If needed, change only the local forwarding port/browser
+URL; remote inventory stays on loopback 3000. No inbound TCP 3000 rule is needed.
+Local HTTP travels through encrypted SSH, not Internet-facing HTTPS.
 
-After evidence collection, the student chose **End Lab** and the console reported resources terminating. Final deletion was not independently verified. For future runs, verify resource state and any ongoing charges according to the lab's cleanup rules.
+## Recorded verification and limits
 
-## Proposed improvements
+Results apply to the pinned application revision and 5 December deployment.
+Raw evidence and credentials are kept outside this repository.
 
-The final diagram labels four future improvements as proposed. An Application Load Balancer could terminate HTTPS and distribute traffic, EC2 Auto Scaling could adjust capacity, CloudWatch could collect application logs and monitoring data, and Secrets Manager could store database credentials.
+| Check | Recorded outcome |
+|---|---|
+| Automated suite on EC2 | 36/36 pass with injected/mock DB, not RDS enforcement evidence |
+| Real RDS setup | Private Available instance, fresh schema and expected unique key |
+| Functionality | UI CRUD/API reads, statistics, search/category/condition/sort observed |
+| Validation/duplicates | Negative quantity HTTP 400 and duplicate identity HTTP 409; inventory unchanged |
+| Concurrent creates | Two requests, one 201 and one 409, one stored test row; test row later removed |
+| MySQL TLS | VERIFY_IDENTITY succeeded; TLSv1.3 and TLS_AES_256_GCM_SHA384 observed |
+| mysql2 TLS | Separate Node process using app pool/config confirmed TLSv1.3 and same cipher, not direct instrumentation of the live Express pool |
+| Least privilege | SELECT succeeded, CREATE TABLE denied with error 1142; no probe table created |
+| App failure/manual recovery | Ctrl+C stopped inventory; connection refused/no 3000 listener, port 80 retained. Manual npm start restored DB health HTTP 200 |
+| Persistence | Same five records/47 units and all timestamps before/after manual app restart |
+| Database network outage/recovery | Intentionally skipped; no SG removal/restore test or actual RDS failure pass |
+
+UI CRUD success does not prove every live HTTP status was captured. Contracts
+remain supported by source/mock tests. Swagger is implemented and automated-tested,
+but its live browser page was not separately captured. Totals were observed after
+mutations; cropped filter images do not prove every statistics-invariance case.
+No live smoke script, complete SQL-injection suite, external DB negative test,
+negative-certificate test, reboot persistence, backup restore, automatic recovery,
+failover, HA or load benchmark was performed.
+
+Only manual application restart was demonstrated. Session loss or EC2 restart
+can require manual startup/PATH export. Existing pooled connections may survive
+a network-rule change; RDS Available alone is not a connectivity or recovery test.
+
+## Security and operational limitations
+
+- Shared EC2 and OS/user privileges limit isolation. The DB /32 rule restricts
+  a host, not a process. Baseline SSH/HTTP rules remain broad. Full cafe
+  functionality was not tested.
+- EC2 has no IAM role and inherited IMDSv2 Optional. RDS is private, encrypted at
+  rest and accessed with verified TLS and host-restricted CRUD-only credentials.
+- Access relies on authorized SSH, not application authentication. Protect the
+  key and fingerprint verification; no live endpoint/public DNS is published.
+- Single EC2/Single-AZ RDS are not HA; two subnet-group AZs do not imply a replica.
+- DB connectTimeout 5000ms bounds connection establishment, not all query/pool
+  waits. Browser timeout does not prove server write cancellation; check inventory
+  before manually retrying an unconfirmed mutation.
+- Final backup retention was not reverified and no restore tested. No permanent
+  free-tier entitlement or current cost total is claimed.
+- This records observed configuration, not a live monitoring guarantee.
+
+## Cleanup after demo and evidence
+
+Cleanup was not confirmed. Proceed only after the student confirms evidence/video
+are saved and explicitly approves the resource list and snapshot/data-retention
+decision. Keep private resource IDs outside public docs.
+
+1. Stop only inventory's foreground process and close its SSH tunnel. Preserve
+   needed project data privately before approved deletion.
+2. Delete only project RDS inventory-mysql after the final-snapshot/retained-backup
+   decision. Verify actual deletion and any owned snapshots/backups that can still
+   incur charges; stopping is not permanent cleanup.
+3. Remove own inventory-rds-sg and unused inventory-ec2-sg only once ownership and
+   absence of references are confirmed. Do not remove shared dependencies.
+4. Remove only project-owned EC2 directories if separately approved. Do not
+   terminate, stop, reboot, reconfigure or delete MonolithicAppServer, cafe,
+   supplierdb, baseline SGs/subnet group/subnets/routes, LabVPC or IGW.
+5. Verify remaining owned resources, budget/billing and IAM blockers. Save
+   sanitized cleanup evidence privately; if deletion is denied, record the
+   blocker and consult the instructor instead of claiming cleanup complete.
+
+End Lab does not delete persistent resources or guarantee charges stop. Never
+use Reset Lab. Recording and approved cleanup remain student-owned next steps,
+not actions performed by this documentation update.
+
+## Official references
+
+- [Node.js archive and published checksums](https://nodejs.org/dist/v22.15.0/)
+- [AWS RDS TLS and regional CA bundles](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html)
